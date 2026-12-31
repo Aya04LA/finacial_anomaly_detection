@@ -1,0 +1,136 @@
+{
+ "modele": "Régression, peu de ratios",
+ "seuil": 0.6501,
+ "ratios": [
+  "ROA(C) before interest and depreciation before interest",
+  "Non-industry income and expenditure/revenue",
+  "Interest-bearing debt interest rate",
+  "Net Value Per Share (B)",
+  "Persistent EPS in the Last Four Seasons",
+  "Quick Ratio",
+  "Total debt/Total net worth",
+  "Borrowing dependency",
+  "Total Asset Turnover",
+  "Inventory/Working Capital",
+  "Liability-Assets Flag",
+  "Degree of Financial Leverage (DFL)"
+ ],
+ "test": {
+  "faillites_reperees": 37,
+  "faillites": 44,
+  "fausses_alertes": 147,
+  "saines": 1320,
+  "auc": 0.934,
+  "precision_moyenne": 0.439
+ },
+ "intervalles": {
+  "auc": [
+   0.903,
+   0.96
+  ],
+  "precision_moyenne": [
+   0.301,
+   0.587
+  ],
+  "rappel": [
+   0.73,
+   0.944
+  ],
+  "alertes_justifiees": [
+   0.147,
+   0.261
+  ]
+ },
+ "comparaison": {
+  "Régression, peu de ratios": {
+   "validation_auc": [
+    0.929,
+    0.011
+   ],
+   "validation_precision_moyenne": [
+    0.374,
+    0.04
+   ],
+   "test": {
+    "faillites_reperees": 37,
+    "faillites": 44,
+    "fausses_alertes": 147,
+    "saines": 1320,
+    "auc": 0.934,
+    "precision_moyenne": 0.439
+   }
+  },
+  "Régression, plus de ratios": {
+   "validation_auc": [
+    0.934,
+    0.007
+   ],
+   "validation_precision_moyenne": [
+    0.396,
+    0.05
+   ],
+   "test": {
+    "faillites_reperees": 35,
+    "faillites": 44,
+    "fausses_alertes": 122,
+    "saines": 1320,
+    "auc": 0.95,
+    "precision_moyenne": 0.47
+   }
+  },
+  "Forêt aléatoire": {
+   "validation_auc": [
+    0.937,
+    0.009
+   ],
+   "validation_precision_moyenne": [
+    0.403,
+    0.06
+   ],
+   "test": {
+    "faillites_reperees": 35,
+    "faillites": 44,
+    "fausses_alertes": 96,
+    "saines": 1320,
+    "auc": 0.953,
+    "precision_moyenne": 0.51
+   }
+  },
+  "Gradient Boosting et SMOTE": {
+   "validation_auc": [
+    0.931,
+    0.009
+   ],
+   "validation_precision_moyenne": [
+    0.4,
+    0.043
+   ],
+   "test": {
+    "faillites_reperees": 33,
+    "faillites": 44,
+    "fausses_alertes": 118,
+    "saines": 1320,
+    "auc": 0.945,
+    "precision_moyenne": 0.466
+   }
+  },
+  "Gradient Boosting par histogrammes": {
+   "validation_auc": [
+    0.934,
+    0.01
+   ],
+   "validation_precision_moyenne": [
+    0.459,
+    0.063
+   ],
+   "test": {
+    "faillites_reperees": 37,
+    "faillites": 44,
+    "fausses_alertes": 127,
+    "saines": 1320,
+    "auc": 0.946,
+    "precision_moyenne": 0.441
+   }
+  }
+ }
+}

@@ -1,708 +1,197 @@
-"""
-Application Streamlit - Détection d'Anomalies Financières
-Version Professionnelle Améliorée
-"""
+"""Prédire le risque de faillite : application de démonstration.
 
-import streamlit as st
-import pandas as pd
-import numpy as np
-import pickle
-import sklearn
-import plotly.graph_objects as go
-import plotly.express as px
-from pathlib import Path
-import requests
-from io import StringIO, BytesIO
-from reportlab.lib.pagesizes import letter, A4
-from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage
-from reportlab.lib.units import inch
-from datetime import datetime
+    streamlit run app/streamlit_app.py
+"""
+import json
 import sys
-import os
-from sklearn.decomposition import PCA
-from sklearn.preprocessing import StandardScaler, MinMaxScaler, LabelEncoder, RobustScaler
-from sklearn.discriminant_analysis import LinearDiscriminantAnalysis as LDA
-from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
-from sklearn.feature_selection import RFE
-import plotly.figure_factory as ff
+from pathlib import Path
 
-# Ajouter la racine du projet au path
-ROOT_DIR = Path(__file__).parent.parent
-sys.path.insert(0, str(ROOT_DIR))
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
 
-from scraping import run_scraping as scraper
-from processing import cleaning_and_transform as preprocessor
-from report import pdf_generator
+RACINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RACINE))
+from faillite.fichier import lire_csv, verifier  # noqa: E402
+from faillite.modele import Detecteur, charger, separer  # noqa: E402
+from faillite.pdf import creer_pdf  # noqa: E402
+from faillite.textes import RATIOS, nom, nombre, pour_cent  # noqa: E402
 
-# Configuration
-st.set_page_config(
-    page_title="Détection Anomalies Financières",
-    page_icon="📊",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+RESULTATS = json.loads((RACINE / "models" / "resultats.json").read_text(encoding="utf-8"))
+TEST = RESULTATS["test"]
+ALERTES = TEST["faillites_reperees"] + TEST["fausses_alertes"]
+MONTE, BAISSE = "#c2410c", "#1f5fa8"
+LIMITES = (f"Projet étudiant, pas un conseil financier. Sur {nombre(TEST['faillites'] + TEST['saines'])} entreprises jamais "
+           f"vues, {TEST['fausses_alertes']} alertes sur {ALERTES} étaient fausses, et "
+           f"{TEST['faillites'] - TEST['faillites_reperees']} faillites sur {TEST['faillites']} n'ont pas été repérées. "
+           "Le score classe les entreprises : ce n'est pas une probabilité de faillite.")
+GRAPHIQUE = {"displayModeBar": False}
 
-# CSS personnalisé Premium
-st.markdown("""
-<style>
-    @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap');
+st.set_page_config(page_title="Prédire le risque de faillite", page_icon="📉", layout="wide")
+st.markdown("""<style>
+.block-container { max-width: 1080px; padding-top: 3rem; }
+h1 { font-size: clamp(1.7rem, 4vw, 2.6rem) !important; letter-spacing: -.02em; }
+.stButton button, .stDownloadButton button { min-height: 44px; }
+</style>""", unsafe_allow_html=True)
 
-    :root {
-        --primary: #6366f1;
-        --secondary: #a855f7;
-        --accent: #ec4899;
-    }
 
-    .stApp {
-        background: radial-gradient(circle at top right, rgba(99, 102, 241, 0.1), rgba(15, 23, 42, 0.02));
-    }
+@st.cache_resource(show_spinner="Entraînement du modèle, quelques secondes…")
+def preparer():
+    """Le modèle apprend au démarrage (environ une seconde) : aucun fichier binaire à charger."""
+    ratios, faillite = charger()
+    x, x_test, y, y_test = separer(ratios, faillite)
+    return Detecteur(x, y, RESULTATS["seuil"]), x, y, x_test, y_test
 
-    /* Sidebar Fix */
-    [data-testid="stSidebar"] {
-        background-color: #1e293b !important;
-    }
-    [data-testid="stSidebarNav"] span, 
-    [data-testid="stSidebar"] label, 
-    [data-testid="stSidebar"] p,
-    [data-testid="stSidebar"] small,
-    [data-testid="stSidebar"] h1,
-    [data-testid="stSidebar"] h2,
-    [data-testid="stSidebar"] h3 {
-        color: #f8fafc !important;
-    }
 
-    .main-header {
-        font-family: 'Playfair Display', serif;
-        font-size: clamp(2rem, 5vw, 3.5rem);
-        font-weight: 700;
-        background: linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        text-align: center;
-        margin: 2rem 0;
-        letter-spacing: -0.02em;
-    }
+def dessiner_effets(explication):
+    e = explication[explication.effet.abs() >= 0.05][::-1]
+    figure = go.Figure(go.Bar(
+        x=e.effet, y=[f"{nom(r)}<br>rang {100 * g:.0f}" for r, g in zip(e.ratio, e.rang)], orientation="h", marker_color=[MONTE if v > 0 else BAISSE for v in e.effet],
+        hovertemplate="%{y} sur 100<extra></extra>"))
+    figure.update_layout(height=60 + 46 * len(e), margin=dict(l=0, r=0, t=10, b=10), font_size=14,
+                         xaxis=dict(showticklabels=False, showgrid=False, zerolinecolor="#8894a3"),
+                         yaxis=dict(automargin=True))
+    st.plotly_chart(figure, width="stretch", config=GRAPHIQUE)
 
-    .glass-card {
-        background: rgba(255, 255, 255, 0.05);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 24px;
-        padding: 2.5rem;
-        margin-bottom: 2rem;
-        transition: all 0.3s ease;
-        overflow: visible;
-    }
-    
-    [data-theme="light"] .glass-card {
-        background: rgba(0, 0, 0, 0.03);
-        border: 1px solid rgba(0, 0, 0, 0.1);
-        color: #1e293b;
-    }
-    
-    [data-theme="dark"] .glass-card {
-        color: #f8fafc;
-    }
 
-    .stMetric {
-        background: rgba(255, 255, 255, 0.05) !important;
-        border: 1px solid rgba(255, 255, 255, 0.1) !important;
-        border-radius: 16px !important;
-        backdrop-filter: blur(5px);
-        padding: 1.5rem !important;
-    }
+def tableau_ratios(explication):
+    return pd.DataFrame({
+        "Ratio": [nom(r) for r in explication.ratio], "Rang sur 100": (100 * explication.rang).round().astype(int),
+        "Effet": ["presque aucun" if abs(v) < 0.05 else "augmente le risque" if v > 0 else "réduit le risque"
+                  for v in explication.effet],
+        "Ce que c'est": [RATIOS[r][1] for r in explication.ratio]})
 
-    [data-theme="light"] .stMetric {
-        background: rgba(0, 0, 0, 0.02) !important;
-        border: 1px solid rgba(0, 0, 0, 0.05) !important;
-    }
 
-    /* Customizing Streamlit Widgets */
-    .stButton>button {
-        border-radius: 12px;
-        padding: 0.6rem 2rem;
-        background: linear-gradient(90deg, #6366f1, #a855f7);
-        border: none;
-        color: white;
-        font-weight: 600;
-        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-
-    .stButton>button:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 10px 20px -5px rgba(99, 102, 241, 0.5);
-    }
-
-    [data-testid="stSidebar"] {
-        background-color: rgba(15, 23, 42, 0.95);
-        border-right: 1px solid rgba(255, 255, 255, 0.1);
-    }
-
-    .step-badge {
-        background: rgba(99, 102, 241, 0.1);
-        color: #818cf8;
-        padding: 0.2rem 0.8rem;
-        border-radius: 99px;
-        font-size: 0.8rem;
-        font-weight: 600;
-        border: 1px solid rgba(99, 102, 241, 0.2);
-    }
-</style>
-""", unsafe_allow_html=True)
-
-# Chemins
-SCRIPT_DIR = Path(__file__).parent
-BASE_DIR = SCRIPT_DIR.parent if SCRIPT_DIR.name == 'app' else SCRIPT_DIR
-
-@st.cache_resource
-def load_model():
-    """Charge le modèle ML"""
-    model_path = BASE_DIR / 'models' / 'best_model.pkl'
-    try:
-        if not model_path.exists():
-            st.warning(f"Modèle non trouvé à : {model_path}")
-            return None
-        with open(model_path, 'rb') as f:
-            return pickle.load(f)
-    except Exception as e:
-        st.error(f"Erreur lors du chargement du modèle : {e}")
-        return None
-
-@st.cache_resource
-def load_features():
-    """Charge les noms des features"""
-    features_path = BASE_DIR / 'models' / 'feature_names.pkl'
-    try:
-        if not features_path.exists():
-            return None
-        with open(features_path, 'rb') as f:
-            return pickle.load(f)
-    except Exception as e:
-        st.error(f"Erreur lors du chargement des features : {e}")
-        return None
-
-@st.cache_data
-def load_dataset(file_path):
-    """Charge un dataset"""
-    try:
-        return pd.read_csv(file_path)
-    except:
-        return None
-
-# Initialisation session state
-if 'current_dataset' not in st.session_state:
-    st.session_state.current_dataset = None
-if 'predictions_history' not in st.session_state:
-    st.session_state.predictions_history = []
-
-# Header
-st.markdown('<h1 class="main-header">📊 Détection d\'Anomalies Financières</h1>', 
-            unsafe_allow_html=True)
-
-# Récupération globale du dataset
-df = st.session_state.current_dataset
-
-# Sidebar
-with st.sidebar:
-    st.title("⚙️ Configuration")
-    
-    # Sélection du dataset
-    st.subheader("📂 Source de Données")
-    data_source = st.radio(
-        "Choisir la source:",
-        ["Dataset Local", "Scraper URL", "Upload CSV"],
-        label_visibility="collapsed"
-    )
-    
-    if data_source == "Dataset Local":
-        datasets = {
-            "Taiwanese Bankruptcy": ROOT_DIR / 'data' / 'raw' / 'data1.csv',
-            "Financial Distress": ROOT_DIR / 'data' / 'raw' / 'Financial Distress.csv',
-            "Cleaned Data": ROOT_DIR / 'data' / 'processed' / 'financial_data_cleaned.csv'
-        }
-        
-        selected_dataset = st.selectbox("Dataset:", list(datasets.keys()))
-        
-        if st.button("📥 Charger Dataset"):
-            df = load_dataset(datasets[selected_dataset])
-            if df is not None:
-                st.session_state.current_dataset = df
-                st.success(f"✅ {selected_dataset} chargé ({df.shape[0]} lignes)")
-            else:
-                st.error("❌ Erreur de chargement")
-    
-    elif data_source == "Scraper URL":
-        url = st.text_input("URL du dataset (CSV ou Page HTML):")
-        is_dynamic = st.checkbox("Page Dynamique (Playwright)", help="Utilisez cette option pour les sites utilisant beaucoup de JavaScript")
-        if st.button("🌐 Lancer le Scraping"):
-            with st.spinner("Scraping en cours (cette étape peut prendre 10-60s)..."):
-                try:
-                    df = scraper.scrape_from_url(url, dynamic=is_dynamic)
-                    if df is not None:
-                        st.session_state.current_dataset = df
-                        st.success(f"✅ Données récupérées ({df.shape[0]} lignes)")
-                    else:
-                        st.error("❌ Échec du scraping. Vérifiez l'URL ou tentez le mode dynamique.")
-                except Exception as e:
-                    st.error(f"❌ Erreur: {e}")
-    
-    else:  # Upload CSV
-        uploaded = st.file_uploader("Choisir un fichier CSV:", type=['csv'])
-        if uploaded:
-            df = pd.read_csv(uploaded)
-            st.session_state.current_dataset = df
-            st.success(f"✅ Fichier chargé ({df.shape[0]} lignes)")
-    
-    st.markdown("---")
-    
-    # Arrêt si aucun dataset n'est chargé
-    if df is None:
-        st.info("👋 Bienvenue ! Veuillez charger un dataset dans le menu à gauche pour commencer l'analyse.")
-        st.stop()
-
-    # Définition des colonnes (Global)
-    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-    cat_cols = df.select_dtypes(exclude=[np.number]).columns.tolist()
-    
-    # Navigation Restructurée
-    st.subheader("🚀 Étapes de l'Analyse")
-    page = st.radio(
-        "Navigation:",
-        [
-            "🏠 Vue d'ensemble", 
-            "🔍 Exploration (EDA)", 
-            "⚙️ Transformation",
-            "🧹 Nettoyage des Données", 
-            "🎯 Sélection & Ingénierie",
-            "📉 Réduction (MCA/PCA/AFD)",
-            "🤖 Évaluation Modèles",
-            "🔮 Prédiction du Risque", 
-            "📄 Rapport d'Expert"
-        ],
-        label_visibility="collapsed"
-    )
-
-# ============================================================================
-# RÉCUPÉRATION DES DONNÉES & MODÈLES
-# ============================================================================
-
-model = load_model()
-features = load_features()
-df = st.session_state.current_dataset
-
-if df is None:
-    st.markdown("""
-    <div class="glass-card" style="text-align: center; margin-top: 5rem;">
-        <h2 style="color: #818cf8;">👋 Bienvenue dans l'Expertise Financière</h2>
-        <p>Veuillez charger un dataset depuis la barre latérale pour commencer l'analyse.</p>
-        <div style="font-size: 5rem; margin: 2rem 0;">📊</div>
-    </div>
-    """, unsafe_allow_html=True)
-    st.stop()
-
-# ============================================================================
-# ROUTING DES PAGES
-# ============================================================================
-
-# 1. ACCUEIL / VUE D'ENSEMBLE
-if page == "🏠 Vue d'ensemble":
-    st.markdown('<h1 class="main-header">Vue d\'Ensemble du Projet</h1>', unsafe_allow_html=True)
-    
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.metric("Total Lignes", f"{len(df):,}")
-    with col2:
-        st.metric("Total Colonnes", f"{len(df.columns)}")
-    with col3:
-        st.metric("Valeurs Manquantes", f"{df.isnull().sum().sum():,}")
-    with col4:
-        st.metric("Modèle IA", "RF Active" if model else "En attente")
-
-    st.markdown("""
-    <div class="glass-card">
-        <h3>🎯 Objectif du Projet</h3>
-        <p style="font-size: 1.1rem; line-height: 1.6; margin-bottom: 0;">
-            Ce système utilise des algorithmes de Machine Learning de pointe pour prédire le risque de faillite d'une entreprise 
-            sur la base de ratios financiers complexes. Notre objectif est de transformer les données brutes en insights 
-            actionnables pour les analystes financiers et les gestionnaires de risques.
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
-    st.markdown("""
-    <div style="display: flex; gap: 1rem; margin-top: 1rem;">
-        <span class="step-badge">Scikit-Learn</span>
-        <span class="step-badge">SMOTE</span>
-        <span class="step-badge">Random Forest</span>
-        <span class="step-badge">PCA</span>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    st.subheader("💡 Aperçu des Données")
-    st.dataframe(df.head(10), width='stretch')
-
-# 2. EDA
-elif page == "🔍 Exploration (EDA)":
-    st.markdown('<h1 class="main-header">Exploration Statistique</h1>', unsafe_allow_html=True)
-    
-    col_ctrl1, col_ctrl2 = st.columns([1, 2])
-    with col_ctrl1:
-        st.markdown('<div class="glass-card">', unsafe_allow_html=True)
-        plot_type = st.selectbox("Type de Graphique:", 
-            ["📊 Barres (Catégoriel)", "📈 Histogramme & KDE", "🎻 Violin Plot", "📦 Box Plot", "🔥 Heatmap de Corrélation", "🌌 Scatter Matrix"])
-        st.markdown('</div>', unsafe_allow_html=True)
-
-        st.markdown('</div>', unsafe_allow_html=True)
-
-    if plot_type == "📊 Barres (Catégoriel)":
-        options = cat_cols + (['Bankrupt?'] if 'Bankrupt?' in df.columns and 'Bankrupt?' not in cat_cols else [])
-        if options:
-            col_bar = st.selectbox("Sélectionner la variable:", options)
-            if col_bar:
-                counts = df[col_bar].value_counts().reset_index()
-                counts.columns = ['Valeur', 'Nombre']
-                fig = px.bar(counts, x='Valeur', y='Nombre', 
-                            color='Valeur', color_discrete_sequence=px.colors.sequential.Purples)
-                fig.update_layout(showlegend=False)
-                st.plotly_chart(fig, width='stretch')
-        else:
-            st.warning("⚠️ Aucune variable catégorielle disponible pour ce graphique.")
-
-    elif plot_type == "📈 Histogramme & KDE":
-        col1 = st.selectbox("Variable:", numeric_cols)
-        fig = px.histogram(df, x=col1, marginal="rug", color_discrete_sequence=['#6366f1'])
-        st.plotly_chart(fig, width='stretch')
-
-    elif plot_type == "🎻 Violin Plot":
-        col1 = st.selectbox("Variable Numérique:", numeric_cols)
-        col2 = st.selectbox("Grouper par (Optionnel):", [None] + cat_cols + ['Bankrupt?'])
-        fig = px.violin(df, y=col1, x=col2, box=True, points="all", color_discrete_sequence=['#a855f7'])
-        st.plotly_chart(fig, width='stretch')
-
-    elif plot_type == "📦 Box Plot":
-        col1 = st.selectbox("Variable Numérique:", numeric_cols)
-        fig = px.box(df, y=col1, color_discrete_sequence=['#ec4899'])
-        st.plotly_chart(fig, width='stretch')
-
-    elif plot_type == "🔥 Heatmap de Corrélation":
-        corr = df.select_dtypes(include=[np.number]).corr()
-        fig = px.imshow(corr, text_auto=True, aspect="auto", color_continuous_scale='RdBu_r')
-        st.plotly_chart(fig, width='stretch')
-
-    elif plot_type == "🌌 Scatter Matrix":
-        selected_cols = st.multiselect("Colonnes (max 4):", numeric_cols, default=numeric_cols[:3])
-        if len(selected_cols) > 1:
-            fig = px.scatter_matrix(df, dimensions=selected_cols, color='Bankrupt?' if 'Bankrupt?' in df.columns else None)
-            st.plotly_chart(fig, width='stretch')
-
-# ⚙️ TRANSFORMATION
-elif page == "⚙️ Transformation":
-    st.markdown('<h1 class="main-header">Préparation des Données</h1>', unsafe_allow_html=True)
-    
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown('<div class="glass-card">', unsafe_allow_html=True)
-        st.subheader("🧬 Encodage Catégoriel")
-        encoding_type = st.radio("Méthode:", ["Aucune", "One-Hot Encoding", "Label Encoding"])
-        cols_to_encode = st.multiselect("Variables à encoder:", cat_cols)
-        
-        if st.button("Appliquer Encodage") and cols_to_encode:
-            if encoding_type == "One-Hot Encoding":
-                df = pd.get_dummies(df, columns=cols_to_encode)
-                st.session_state.current_dataset = df
-                st.success("One-Hot Encoding appliqué !")
-                st.write("### 📸 Nouvelles Variables")
-                new_cols = [c for c in df.columns if any(orig in c for orig in cols_to_encode)]
-                fig = px.bar(x=new_cols[:15], y=[1]*len(new_cols[:15]), title="Aperçu des nouvelles colonnes created")
-                st.plotly_chart(fig, width='stretch')
-            elif encoding_type == "Label Encoding":
-                le = LabelEncoder()
-                for col in cols_to_encode:
-                    df[col] = le.fit_transform(df[col].astype(str))
-                st.session_state.current_dataset = df
-                st.success("Label Encoding appliqué !")
-                st.write(f"### 📊 Distribution : {cols_to_encode[0]}")
-                fig = px.histogram(df, x=cols_to_encode[0], color_discrete_sequence=['#818cf8'])
-                st.plotly_chart(fig, width='stretch')
-        st.markdown('</div>', unsafe_allow_html=True)
-
-    with col2:
-        st.markdown('<div class="glass-card">', unsafe_allow_html=True)
-        st.subheader("⚖️ Mise à l'échelle (Scaling)")
-        scaling_type = st.radio("Méthode:", ["Aucune", "Standardisation", "Normalisation", "Robust Scaling"])
-        cols_to_scale = st.multiselect("Variables à scaler:", numeric_cols)
-        
-        if st.button("Appliquer Scaling") and cols_to_scale:
-            # Sauvegarder l'original pour la comparaison
-            original_data = df[cols_to_scale[0]].copy() if cols_to_scale else None
-            
-            if scaling_type == "Standardisation":
-                scaler = StandardScaler()
-            elif scaling_type == "Normalisation":
-                scaler = MinMaxScaler()
-            else:
-                scaler = RobustScaler()
-            
-            df[cols_to_scale] = scaler.fit_transform(df[cols_to_scale])
-            st.session_state.current_dataset = df
-            st.success(f"{scaling_type} appliqué !")
-            
-            if original_data is not None:
-                st.write(f"### 📉 Comparaison : {cols_to_scale[0]}")
-                comp_df = pd.DataFrame({
-                    'Original': (original_data - original_data.mean()) / original_data.std() if scaling_type=="Standardisation" else original_data,
-                    'Transformé': df[cols_to_scale[0]]
-                })
-                fig = px.box(df, y=cols_to_scale[0], title=f"Nouvelle distribution de {cols_to_scale[0]}", color_discrete_sequence=['#f472b6'])
-                st.plotly_chart(fig, width='stretch')
-        st.markdown('</div>', unsafe_allow_html=True)
-
-    st.markdown('<div class="glass-card">', unsafe_allow_html=True)
-    st.subheader("📋 Aperçu des Données Actuelles")
-    st.dataframe(df.head(10), width='stretch')
-    st.write(f"Types de colonnes : {df.dtypes.value_counts().to_dict()}")
-    st.markdown('</div>', unsafe_allow_html=True)
-
-# 3. NETTOYAGE
-elif page == "🧹 Nettoyage des Données":
-    st.markdown('<h1 class="main-header">Nettoyage & Qualité</h1>', unsafe_allow_html=True)
-    
-    null_counts = df.isnull().sum()
-    if null_counts.sum() > 0:
-        st.write("### 🚨 Valeurs Manquantes Détectées")
-        st.bar_chart(null_counts[null_counts > 0])
+def montrer_reponse(score, seuil):
+    texte = f"Score de risque : **{100 * score:.0f} sur 100**. Le modèle alerte à partir de {100 * seuil:.0f}."
+    if score >= seuil:
+        st.error("### Alerte : à vérifier\n" + texte)
     else:
-        st.success("✨ Aucune valeur manquante détectée ! Le dataset est propre.")
-    
-    st.subheader("🔍 Aperçu du Dataset Nettoyé")
-    st.dataframe(df.head(15), width='stretch')
-    
-    st.subheader("🛠️ Techniques Appliquées")
-    st.markdown("""
-    - **Imputation** : Remplacement des valeurs manquantes par la médiane.
-    - **Outliers** : Détection via l'Intervalle Interquartile (IQR).
-    - **Normalisation** : Utilisation de RobustScaler pour gérer les valeurs extrêmes.
-    """)
+        st.success("### Pas d'alerte du modèle\n" + texte)
 
-# 4. SÉLECTION & INGÉNIERIE
-elif page == "🎯 Sélection & Ingénierie":
-    st.markdown('<h1 class="main-header">Feature Engineering</h1>', unsafe_allow_html=True)
-    
-    tab1, tab2 = st.tabs(["🛠️ Ingénierie", "🎯 Sélection"])
-    
-    with tab1:
-        st.markdown('<div class="glass-card">', unsafe_allow_html=True)
-        st.write("### 🏗️ Création de Variables")
-        new_feat_name = st.text_input("Nom de la nouvelle variable:", "feat_agg")
-        feat_to_agg = st.multiselect("Variables à agréger (Moyenne):", numeric_cols)
-        if st.button("Créer Variable") and feat_to_agg:
-            df[new_feat_name] = df[feat_to_agg].mean(axis=1)
-            st.session_state.current_dataset = df
-            st.success(f"Variable '{new_feat_name}' créée !")
-        st.markdown('</div>', unsafe_allow_html=True)
 
-    with tab2:
-        st.markdown('<div class="glass-card">', unsafe_allow_html=True)
-        st.write("### 🔍 Importance des Variables")
-        if 'Bankrupt?' in df.columns:
-            X = df.select_dtypes(include=[np.number]).drop('Bankrupt?', axis=1).fillna(0)
-            y = df['Bankrupt?']
-            rf = RandomForestClassifier(n_estimators=50)
-            rf.fit(X, y)
-            importances = pd.Series(rf.feature_importances_, index=X.columns).sort_values(ascending=False).head(15)
-            fig = px.bar(x=importances.values, y=importances.index, orientation='h', title="Top 15 variables (RF Importance)")
-            st.plotly_chart(fig, width='stretch')
-        else:
-            st.warning("Cible 'Bankrupt?' absente pour la sélection supervisée.")
-        st.markdown('</div>', unsafe_allow_html=True)
+detecteur, x, y, x_test, y_test = preparer()
+st.title("Prédire le risque de faillite")
+st.write(f"Un modèle a étudié {len(detecteur.utiles)} ratios de {nombre(len(x))} entreprises taïwanaises, "
+         "de 1999 à 2009. Il essaie de repérer celles qui ont fait faillite.")
+essai, resultats, donnees, fichier = st.tabs(["Tester une entreprise", "Est-ce fiable ?", "Les données", "Votre fichier"])
 
-# 5. RÉDUCTION (MCA/PCA/AFD)
-elif page == "📉 Réduction (MCA/PCA/AFD)":
-    st.markdown('<h1 class="main-header">Analyse Factorielle</h1>', unsafe_allow_html=True)
-    
-    method = st.selectbox("Méthode de Réduction:", ["PCA (Numérique)", "LDA/AFD (Supervisé)", "MCA (Catégoriel - Approximé)"])
-    
-    numeric_df = df.select_dtypes(include=[np.number]).fillna(0)
-    
-    if method == "PCA (Numérique)":
-        if len(numeric_df.columns) > 2:
-            pca = PCA(n_components=2)
-            components = pca.fit_transform(StandardScaler().fit_transform(numeric_df))
-            pca_df = pd.DataFrame(data=components, columns=['PC1', 'PC2'])
-            if 'Bankrupt?' in df.columns: pca_df['Target'] = df['Bankrupt?'].values
-            fig = px.scatter(pca_df, x='PC1', y='PC2', color='Target' if 'Target' in pca_df.columns else None, title="Projection PCA (2D)")
-            st.plotly_chart(fig, width='stretch')
-            st.subheader("📋 Composantes Principales (Aperçu)")
-            st.dataframe(pca_df.head(10), width='stretch')
+with essai:
+    st.write("Voici des entreprises que le modèle n'a **jamais vues**. Choisissez-en une : pourrez-vous faire mieux que lui ?")
+    scores = pd.Series(detecteur.score(x_test), x_test.index)
+    c1, c2 = st.columns(2)
+    groupe = c1.selectbox("Montrer", ["Toutes", "Avec alerte", "Sans alerte"])
+    choix = {"Toutes": scores, "Avec alerte": scores[scores >= detecteur.seuil],
+             "Sans alerte": scores[scores < detecteur.seuil]}[groupe]
+    # Ordre mélangé, toujours le même : la première liste ne donne pas la réponse.
+    ordre = choix.sample(frac=1, random_state=4).index
+    numero = c2.selectbox("Entreprise", ordre, format_func=lambda i: f"Entreprise n° {i + 1}")
+    ligne = x_test.loc[[numero]]
+    score = float(scores[numero])
+    montrer_reponse(score, detecteur.seuil)
+    with st.expander("Voir ce qui s'est vraiment passé"):
+        faillite, alerte = bool(y_test[numero]), score >= detecteur.seuil
+        st.write(f"**Cette entreprise {'a fait faillite' if faillite else 'n’a pas fait faillite'}.** "
+                 + ("Le modèle avait raison." if faillite == alerte else "Le modèle s'est trompé."))
+    st.subheader("Pourquoi ce score ?")
+    explication = detecteur.expliquer(ligne)
+    st.write("**À droite, en orange : augmente le risque.** À gauche, en bleu : le réduit. "
+             "Le rang va de 0 (la plus basse des entreprises) à 100 (la plus haute).")
+    dessiner_effets(explication)
+    with st.expander("Tous les ratios, en mots"):
+        st.write("Le rang compare l'entreprise aux autres : 0 est la valeur la plus basse, 100 la plus haute.")
+        st.dataframe(tableau_ratios(explication), hide_index=True, width="stretch")
+    st.caption("Ces effets décrivent le calcul du modèle. Ils ne prouvent pas la cause d'une faillite.")
 
-    elif method == "LDA/AFD (Supervisé)":
-        if 'Bankrupt?' in df.columns and len(numeric_df.columns) > 2:
-            X = numeric_df.drop('Bankrupt?', axis=1) if 'Bankrupt?' in numeric_df.columns else numeric_df
-            y = df['Bankrupt?']
-            lda = LDA(n_components=1)
-            components = lda.fit_transform(X, y)
-            lda_df = pd.DataFrame(data=components, columns=['LD1'])
-            lda_df['Target'] = y.values
-            fig = px.histogram(lda_df, x='LD1', color='Target', barmode='overlay', title="Projection LDA (Séparation des Classes)")
-            st.plotly_chart(fig, width='stretch')
-        else:
-            st.error("LDA nécessite une variable cible et plusieurs variables numériques.")
-    
-    elif method == "MCA (Catégoriel - Approximé)":
-        st.info("L'Analyse des Correspondances Multiples (MCA) est ici approximée par une PCA sur des variables indicatrices (Dummy variables).")
-        cat_df = df.select_dtypes(exclude=[np.number])
-        if not cat_df.empty:
-            dummy_df = pd.get_dummies(cat_df)
-            pca = PCA(n_components=2)
-            comp = pca.fit_transform(dummy_df)
-            mca_df = pd.DataFrame(comp, columns=['Factor 1', 'Factor 2'])
-            if 'Bankrupt?' in df.columns: mca_df['Target'] = df['Bankrupt?'].values
-            fig = px.scatter(mca_df, x='Factor 1', y='Factor 2', color='Target' if 'Target' in mca_df.columns else None, title="Projection MCA (Dummy PCA)")
-            st.plotly_chart(fig, width='stretch')
-        else:
-            st.warning("Aucune variable catégorielle trouvée pour la MCA.")
-
-# 6. ÉVALUATION MODÈLES
-elif page == "🤖 Évaluation Modèles":
-    st.markdown('<h1 class="main-header">Performance du Modèle</h1>', unsafe_allow_html=True)
-    
-    # Charger les métriques
-    try:
-        metrics_df = pd.read_csv(BASE_DIR / 'models' / 'model_metrics.csv')
-        best_row = metrics_df.iloc[0]
-        
-        m_col1, m_col2, m_col3, m_col4, m_col5 = st.columns(5)
-        m_col1.metric("Precision", f"{best_row['Precision']:.2f}")
-        m_col2.metric("Recall", f"{best_row['Recall']:.2f}")
-        m_col3.metric("F1-Score", f"{best_row['F1-Score']:.2f}")
-        m_col4.metric("Accuracy", f"{best_row['Accuracy']:.2f}")
-        m_col5.metric("ROC-AUC", f"{best_row['ROC-AUC']:.2f}")
-    except:
-        st.warning("Métriques détaillées non disponibles.")
-
-    st.markdown("---")
-    
-    col1, col2 = st.columns(2)
-    with col1:
-        st.write("### 📈 Matrice de Confusion")
-        conf_mat_path = BASE_DIR / 'data' / 'figures' / 'confusion_matrix.png'
-        if conf_mat_path.exists():
-            st.image(str(conf_mat_path), use_container_width=True)
-        else:
-            st.info("Visualisation de la matrice non disponible.")
-        
-    with col2:
-        st.write("### 📉 Courbe ROC")
-        roc_path = BASE_DIR / 'data' / 'figures' / 'roc_pr_curves.png'
-        if roc_path.exists():
-            st.image(str(roc_path), use_container_width=True)
-        else:
-            st.info("Visualisation ROC non disponible.")
-
-    st.markdown("---")
-    st.write("### 📊 Comparaison des Modèles")
-    comp_path = BASE_DIR / 'data' / 'figures' / 'models_comparison.png'
-    if comp_path.exists():
-        st.image(str(comp_path), use_container_width=True)
-
-# 7. PRÉDICTION
-elif page == "🔮 Prédiction du Risque":
-    st.markdown('<h1 class="main-header">Moteur de Prédiction</h1>', unsafe_allow_html=True)
-    
-    if model is None or features is None:
-        st.error("⚠️ Modèle non disponible.")
-        st.stop()
-        
-    tab1, tab2 = st.tabs(["📝 Saisie Manuelle", "📋 Depuis le Dataset"])
-    
-    with tab1:
-        input_data = {}
-        cols = st.columns(3)
-        for idx, f in enumerate(features[:9]):
-            with cols[idx % 3]:
-                input_data[f] = st.number_input(f.strip()[:30], value=0.0, format="%.4f")
-        for f in features:
-            if f not in input_data: input_data[f] = 0.0
-
-    with tab2:
-        row_idx = st.number_input("Index ligne:", 0, len(df)-1, 0)
-        row = df.iloc[row_idx]
-        input_data = {f: float(row[f]) if f in row.index else 0.0 for f in features}
-        st.dataframe(row.to_frame().T)
-
-    if st.button("🚀 LANCER L'ANALYSE IA", width='stretch'):
-        input_df = pd.DataFrame([input_data])[features]
-        prob = model.predict_proba(input_df)[0][1]
-        
-        # Sauvegarder dans l'historique
-        st.session_state.predictions_history.append({
-            'timestamp': datetime.now(),
-            'prediction': 1 if prob > 0.5 else 0,
-            'probability': float(prob),
-            'features': input_data
-        })
-        
-        st.markdown("---")
-        colA, colB = st.columns([1, 1])
-        with colA:
-            if prob > 0.5:
-                st.markdown(f'<div style="background: rgba(236, 72, 153, 0.2); padding: 2rem; border-radius: 20px; border: 1px solid #ec4899; text-align: center;">'
-                           f'<h2 style="color: #f472b6;">RISQUE ÉLEVÉ</h2>'
-                           f'<h1 style="font-size: 4rem;">{prob*100:.1f}%</h1></div>', unsafe_allow_html=True)
-            else:
-                st.markdown(f'<div style="background: rgba(99, 102, 241, 0.2); padding: 2rem; border-radius: 20px; border: 1px solid #6366f1; text-align: center;">'
-                           f'<h2 style="color: #818cf8;">ENTREPRISE SAINE</h2>'
-                           f'<h1 style="font-size: 4rem;">{(1-prob)*100:.1f}%</h1></div>', unsafe_allow_html=True)
-        
-        with colB:
-            fig = go.Figure(go.Indicator(mode="gauge+number", value=prob*100, 
-                gauge={'axis': {'range': [0, 100]}, 'bar': {'color': "#ec4899"}}))
-            fig.update_layout(template="plotly_dark", paper_bgcolor='rgba(0,0,0,0)', height=300)
-            st.plotly_chart(fig, width='stretch')
-
-# 8. RAPPORT
-elif page == "📄 Rapport d'Expert":
-    st.markdown('<h1 class="main-header">Rapport Professionnel</h1>', unsafe_allow_html=True)
-    
-    if not st.session_state.predictions_history:
-        st.info("Aucune prédiction effectuée pour le moment. Réalisez des analyses dans la section 'Prédiction' pour générer un rapport.")
+    st.subheader("Et si un ratio changeait ?")
+    a, b = st.columns([1, 1.4])
+    principaux = list(explication.ratio)
+    ratio = a.selectbox("Ratio", principaux, format_func=nom, help="Les autres ratios ne bougent pas.")
+    rang = int(np.clip(round(100 * explication.set_index("ratio").rang[ratio]), 1, 99))
+    nouveau = b.slider("Nouveau rang (1 = très bas, 99 = très haut)", 1, 99, rang, key=f"rang-{numero}-{ratio}")
+    if nouveau != rang:
+        autre = ligne.copy()
+        autre[ratio] = np.quantile(x[ratio], nouveau / 100)
+        apres = float(detecteur.score(autre)[0])
+        st.write(f"Le score passerait de {100 * score:.0f} à **{100 * apres:.0f} sur 100**"
+                 + (", et la réponse changerait." if (apres >= detecteur.seuil) != (score >= detecteur.seuil) else "."))
     else:
-        st.markdown(f"""
-        <div class="glass-card" style="text-align: center;">
-            <h3>Générer le Dossier d'Analyse</h3>
-            <p>Téléchargez un rapport complet incluant {len(st.session_state.predictions_history)} analyse(s) effectuée(s).</p>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        pdf_data = pdf_generator.generate_report(
-            st.session_state.predictions_history,
-            dataset=st.session_state.current_dataset
-        )
-        
-        st.download_button(
-            label="📥 Télécharger le Rapport PDF",
-            data=pdf_data,
-            file_name=f"rapport_expertise_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf",
-            mime="application/pdf",
-            key="download-report"
-        )
-        
-        st.write("### 🕒 Historique Récent")
-        hist_df = pd.DataFrame([
-            {
-                'Heure': p['timestamp'].strftime('%H:%M:%S'),
-                'Résultat': "⚠️ Risque" if p['prediction'] == 1 else "✅ Sain",
-                'Confiance': f"{p['probability']*100:.1f}%" if p['prediction'] == 1 else f"{(1-p['probability'])*100:.1f}%"
-            } for p in st.session_state.predictions_history[::-1][:5]
-        ])
-        st.table(hist_df)
+        st.write("Déplacez le curseur pour voir le nouveau score.")
+    st.warning(LIMITES)
+    st.download_button("Télécharger ce résultat en PDF",
+                       creer_pdf(f"Entreprise n° {numero + 1} du jeu de test", score, detecteur.seuil, explication, LIMITES),
+                       f"faillite-entreprise-{numero + 1}.pdf", "application/pdf")
 
-# Footer
-st.markdown("---")
-st.markdown("""
-<div style="text-align: center; color: #94a3b8; padding: 2rem; font-family: 'Outfit', sans-serif;">
-    <p>© 2026 AI Financial Intelligence - Système de Détection d'Anomalies Alpha</p>
-</div>
-""", unsafe_allow_html=True)
+with resultats:
+    st.subheader(f"Sur {nombre(len(x_test))} entreprises jamais vues")
+    i = RESULTATS["intervalles"]
+    a, b = st.columns(2)
+    a.metric("Faillites repérées", f"{TEST['faillites_reperees']} sur {TEST['faillites']}")
+    a.write(f"C'est le **rappel**. Avec si peu de faillites, la vraie valeur peut aller de {pour_cent(i['rappel'][0])} "
+            f"à {pour_cent(i['rappel'][1])}.")
+    b.metric("Alertes justifiées", f"{TEST['faillites_reperees']} sur {ALERTES}")
+    b.write(f"C'est la **précision**. Environ {round(5 * TEST['fausses_alertes'] / ALERTES)} alertes sur 5 sont fausses. "
+            "Une alerte veut dire « regardez de plus près », rien de plus.")
+    st.write(f"Répondre toujours « pas de faillite » serait exact à {pour_cent(TEST['saines'] / len(x_test))}, sans "
+             "jamais rien repérer. C'est pourquoi nous ne montrons pas l'exactitude.")
+    st.subheader("Pourquoi ce modèle ?")
+    st.write("Les cinq modèles se valent presque. Nous avons gardé le plus simple, parce qu'il peut montrer "
+             "l'effet de chaque ratio. Il classe un peu moins bien que les autres.")
+    st.dataframe(pd.DataFrame([{
+        "Modèle": n + (" (choisi)" if n == RESULTATS["modele"] else ""),
+        "Faillites repérées": f"{m['test']['faillites_reperees']} sur {m['test']['faillites']}",
+        "Fausses alertes": m["test"]["fausses_alertes"],
+        "AUC": nombre(m["test"]["auc"], 2), "Précision moyenne": nombre(m["test"]["precision_moyenne"], 2),
+    } for n, m in RESULTATS["comparaison"].items()]), hide_index=True, width="stretch")
+    st.caption("AUC : 0,5 pour le hasard, 1 pour un classement parfait. Précision moyenne : 0,03 pour le hasard, 1 au mieux. "
+               "Les seuils ont été choisis sur les entreprises d'entraînement seulement.")
+
+with donnees:
+    st.subheader("Un ratio à la fois")
+    ratio = st.selectbox("Ratio à regarder", detecteur.utiles, index=detecteur.utiles.index("Persistent EPS in the Last Four Seasons"),
+                         format_func=nom)
+    st.write(RATIOS[ratio][1])
+    groupes = np.ceil(10 * x[ratio].rank(method="first") / len(x)).astype(int)
+    parts = 100 * y.groupby(groupes).mean()
+    figure = go.Figure(go.Bar(x=parts.index, y=parts, marker_color=BAISSE, text=["< 1 %" if 0 < v < 0.5 else f"{v:.0f} %" for v in parts],
+                              textposition="outside", cliponaxis=False,
+                              hovertemplate="Groupe %{x} sur 10<br>%{y:.1f} % de faillites<extra></extra>"))
+    figure.update_layout(height=340, margin=dict(l=0, r=0, t=30, b=0), font_size=14,
+                         xaxis=dict(title="Entreprises rangées en 10 groupes, du ratio le plus bas au plus haut", dtick=1),
+                         yaxis=dict(title="Part de faillites", ticksuffix=" %", gridcolor="#e4e9ef"))
+    st.plotly_chart(figure, width="stretch", config=GRAPHIQUE)
+    st.subheader("D'où viennent ces données ?")
+    st.markdown("""
+- 6 819 lignes, 220 faillites (3 %), 95 ratios. Entreprises taïwanaises, de 1999 à 2009.
+- Source : *Taiwanese Bankruptcy Prediction* (2020), UCI Machine Learning Repository,
+  [doi.org/10.24432/C5004D](https://doi.org/10.24432/C5004D), licence CC BY 4.0. Collecte : Taiwan Economic Journal.
+- Beaucoup de ratios ont été ramenés entre 0 et 1 avant la publication. On ne peut donc pas y comparer les comptes d'une vraie entreprise.
+- Le fichier ne donne ni le nom ni l'année. Une même entreprise pourrait y figurer plusieurs fois.
+""")
+
+with fichier:
+    st.subheader("Analyser un fichier CSV")
+    st.write("Le fichier doit avoir les **mêmes colonnes et la même échelle** que les données de Taïwan. "
+             "Les comptes d'une entreprise réelle ne conviennent pas.")
+    st.write("Il est envoyé au serveur qui fait tourner cette page. Notre code ne l'enregistre pas.")
+    st.download_button("Télécharger un exemple", x_test.loc[ordre[:20], detecteur.utiles].to_csv(index=False),
+                       "exemple.csv", "text/csv")
+    envoye = st.file_uploader("Fichier CSV", type="csv")
+    if envoye is not None:
+        try:
+            bonnes, ecartees, dehors = verifier(lire_csv(envoye.getvalue()), detecteur)
+        except ValueError as e:
+            st.error(str(e))
+        else:
+            if ecartees:
+                st.warning(f"{ecartees} ligne(s) écartée(s) : une valeur manque ou n'est pas un nombre.")
+            if dehors:
+                st.error("Ces ratios ne sont pas à la même échelle que les données de Taïwan, donc les scores n'ont "
+                         "probablement aucun sens : " + ", ".join(nom(c) for c in dehors) + ".")
+            s = detecteur.score(bonnes)
+            sortie = pd.DataFrame({"Ligne": bonnes.index + 2, "Score sur 100": (100 * s).round().astype(int),
+                                   "Réponse": np.where(s >= detecteur.seuil, "Alerte : à vérifier", "Pas d'alerte")})
+            st.write(f"**{int((s >= detecteur.seuil).sum())} alerte(s) sur {len(s)} ligne(s).** {LIMITES}")
+            st.dataframe(sortie.sort_values("Score sur 100", ascending=False), hide_index=True, width="stretch")
+            st.download_button("Télécharger les scores", sortie.to_csv(index=False), "scores.csv", "text/csv")

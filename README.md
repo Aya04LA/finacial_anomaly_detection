@@ -1,55 +1,94 @@
-# Détection d'Anomalies Financières (Faillite)
+# Prédire le risque de faillite
 
-Ce projet vise à prédire la faillite d'entreprises en utilisant des techniques d'apprentissage automatique (Machine Learning) sur des données financières. Il comprend une chaîne complète allant du scraping de données au déploiement d'une application interactive avec Streamlit.
+[![tests](https://github.com/Aya04LA/finacial_anomaly_detection/actions/workflows/tests.yml/badge.svg)](https://github.com/Aya04LA/finacial_anomaly_detection/actions/workflows/tests.yml)
 
-## Structure du Projet
+Un modèle simple étudie 12 ratios financiers d'une entreprise et dit s'il faut regarder de plus près. **Il montre
+aussi pourquoi.** Projet étudiant, sur 6 819 lignes d'entreprises taïwanaises, dont 220 faillites.
 
-Le projet est organisé selon une structure modulaire pour faciliter la maintenance et l'évolution :
+![Une entreprise avec alerte, et les ratios qui expliquent le score](docs/capture.png)
 
--   **`data/`** : Archivage des données.
-    -   `raw/` : Données brutes non modifiées.
-    -   `processed/` : Données nettoyées et transformées.
-    -   `figures/` : Visualisations générées durant l'analyse.
--   **`scraping/`** : Scripts pour la récupération automatique de données.
-    -   `run_scraping.py` : Script principal pour lancer la collecte.
--   **`processing/`** : Nettoyage et transformation des données.
-    -   `cleaning_and_transform.py` : Prétraitement (Imputation, Outliers, Scaler).
-    -   `merge_data.py` : Fusion de différents datasets.
--   **`analysis/`** : Analyse exploratoire et modélisation.
-    -   `exploratory_visualization.py` : Fonctions d'EDA.
-    -   `feature_selection.py` : Algorithmes de sélection de variables.
-    -   `dimensionality_reduction.py` : PCA et autres techniques.
-    -   `modeling.py` : Entraînement et évaluation des modèles.
--   **`app/`** : Application Streamlit.
-    -   `streamlit_app.py` : Interface utilisateur complète (EDA, Transformation, Prédiction, Rapport).
--   **`report/`** : Génération de rapports.
-    -   `pdf_generator.py` : Export automatisé des analyses en format PDF professionnel.
--   **`notebooks/`** : Carnets Jupyter pour l'expérimentation pas à pas.
--   **`models/`** : Stockage du meilleur modèle entraîné (`best_model.pkl`) et des métriques.
+## Est-ce que ça marche ?
 
-## Fonctionnalités Clés
+Sur 1 364 entreprises que le modèle n'a jamais vues :
 
-L'application Streamlit propose une interface complète structurée en 8 étapes :
+| | Résultat | Intervalle à 95 % |
+|---|---|---|
+| Faillites repérées | **37 sur 44** | 73 à 94 % |
+| Entreprises saines accusées à tort | **147 sur 1 320** | |
+| Alertes justifiées | 37 sur 184 | 15 à 26 % |
 
-1.  **🔍 Exploration (EDA)** : Visualisations avancées (Violin plots, KDE, matrices de corrélation, Box plots).
-2.  **⚙️ Transformation** : Encodage (One-Hot, Label) et Mise à l'échelle (Standard, MinMax, Robust) avec prévisualisation interactive.
-3.  **🧹 Nettoyage** : Gestion des doublons et des valeurs manquantes.
-4.  **🎯 Sélection & Ingénierie** : Analyse de l'importance des variables par Random Forest et agrégations.
-5.  **📉 Réduction (MCA/PCA/AFD)** : Visualisation haute dimensionnelle via PCA, LDA et MCA.
-6.  **🤖 Évaluation Modèles** : Tableaux de bord de performance (Matrice de Confusion, Courbes ROC) basés sur les données réelles du modèle Gradient Boosting.
-7.  **🔮 Prédiction du Risque** : Moteur de prédiction en temps réel avec saisie manuelle ou sélection de dataset, et gestion d'un historique.
-8.  **📄 Rapport d'Expert** : Génération instantanée d'un dossier d'expertise financier au format PDF.
+Il repère donc la plupart des faillites, mais **environ 4 alertes sur 5 sont fausses**. Il peut aider à choisir quels
+dossiers relire. Il ne doit jamais décider seul d'un crédit.
 
-## Technologies Utilisées
+### Les modèles comparés
 
--   **Python 3.10+**
--   **Pandas / Numpy 2.2.6+** : Manipulation de données (compatible avec les nouveaux BitGenerators).
--   **Scikit-Learn 1.7.2+** : Machine Learning.
--   **Imbalanced-learn (SMOTE)** : Gestion du déséquilibre des classes.
--   **Matplotlib / Seaborn** : Visualisation.
--   **Streamlit 1.53.0+** : Interface Web.
--   **ReportLab** : Génération de rapports PDF.
+| Modèle | AUC (validation) | Précision moyenne (validation) | Faillites repérées sur 44 | Fausses alertes | AUC (test) | Précision moyenne (test) |
+|---|---|---|---|---|---|---|
+| Régression, peu de ratios **(choisi)** | 0,93 | 0,37 | 37 | 147 | 0,93 | 0,44 |
+| Régression, plus de ratios | 0,93 | 0,40 | 35 | 122 | 0,95 | 0,47 |
+| Forêt aléatoire | 0,94 | 0,40 | 35 | 96 | 0,95 | 0,51 |
+| Gradient Boosting et SMOTE | 0,93 | 0,40 | 33 | 118 | 0,94 | 0,47 |
+| Gradient Boosting par histogrammes | 0,93 | 0,46 | 37 | 127 | 0,95 | 0,44 |
 
-## Installation et Utilisation
+Les écarts sont petits. Le modèle choisi classe un peu moins bien que les autres. Nous le gardons parce que son
+score est une simple somme : l'effet de chaque ratio se lit directement, sans approximation.
 
-Consultez le fichier [QUICKSTART.md](QUICKSTART.md) pour les instructions détaillées.
+## Lancer
+
+Python 3.12.
+
+```bash
+pip install -r requirements.txt
+streamlit run app/streamlit_app.py
+```
+
+Refaire les mesures et les tests :
+
+```bash
+pip install -r requirements-dev.txt
+python evaluer.py
+python -m pytest -q
+```
+
+## Comment ça marche
+
+1. 80 % des entreprises servent à apprendre. Les 20 % restantes ne servent qu'à la mesure finale.
+2. Chaque ratio devient un **rang** parmi les entreprises d'entraînement. Certaines colonnes mélangent des valeurs entre
+   0 et 1 et des valeurs de plusieurs milliards : le rang y résiste, pas la moyenne.
+3. Une régression logistique (L1) garde 12 ratios sur 95. Elle donne plus de poids aux faillites, qui sont rares.
+4. Le seuil d'alerte est celui qui repère 80 % des faillites en validation croisée, sur l'entraînement seulement.
+
+| Fichier | Rôle |
+|---|---|
+| `faillite/modele.py` | les données, le modèle, l'explication d'un score |
+| `evaluer.py` | compare les modèles et écrit `models/resultats.json` |
+| `app/streamlit_app.py` | l'application |
+| `report.md` | le rapport |
+| `notebooks/`, `report/rapport.odt` | la première version du travail, gardée telle quelle (voir ci-dessous) |
+
+## Ce que nous avons corrigé
+
+La première version, dans les notebooks et `report/rapport.odt`, contient des erreurs :
+
+- **L'application ne repérait aucune faillite** sur les données d'origine : elle oubliait la préparation faite pendant
+  l'entraînement. Un test compare maintenant l'application aux résultats annoncés.
+- **La régression logistique n'est pas « trop simple ».** Son AUC de 0,29 venait d'une colonne avec des valeurs de plusieurs
+  milliards. Bien préparée, elle atteint 0,93. L'ACP avait le même problème.
+- **Le rapport annonçait des explications SHAP** qui n'existaient pas. Les explications actuelles viennent du modèle lui-même.
+- Le meilleur modèle était choisi sur le jeu de test. Il l'est maintenant sur l'entraînement.
+
+SMOTE était bien appliqué après la séparation des données. L'appliquer avant donne des scores proches de 1, mais faux.
+
+## Limites
+
+- Des entreprises taïwanaises de 1999 à 2009 : rien ne dit que le modèle marche ailleurs ou aujourd'hui.
+- Le jeu de test ne contient que 44 faillites, d'où les larges intervalles. Il avait déjà servi pour la première version.
+- Le fichier ne donne ni nom ni année. Une même entreprise pourrait être des deux côtés de la séparation.
+- Beaucoup de ratios sont ramenés entre 0 et 1 : on ne peut pas saisir les comptes d'une vraie entreprise.
+- Le score classe les entreprises. Ce n'est pas une probabilité de faillite, et il ne prouve aucune cause.
+
+## Données
+
+*Taiwanese Bankruptcy Prediction* (2020), UCI Machine Learning Repository, <https://doi.org/10.24432/C5004D>,
+licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.fr). Collecte : Taiwan Economic Journal.
+Fichier non modifié, renommé `data/taiwanese_bankruptcy.csv`.

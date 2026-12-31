@@ -1,0 +1,4 @@
+-r requirements.txt
+imbalanced-learn==0.14.1
+pytest==9.2.0
+pypdf==7.4.2

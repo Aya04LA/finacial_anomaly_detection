@@ -2,3 +2,9 @@ venv/
 *.pyc
 __pycache__/
 .ipynb_checkpoints/
+
+.pytest_cache/
+data/cleaned/
+models/*.pkl
+models/model_metrics.csv
+models/modeling_report.txt
